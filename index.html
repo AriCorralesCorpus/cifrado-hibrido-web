@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Cifrado Híbrido</title>
+</head>
+<body>
+
+<h2>Enviar Mensaje Seguro</h2>
+
+<textarea id="message" rows="4" cols="50"></textarea><br><br>
+
+<button onclick="sendMessage()">Enviar</button>
+
+<script>
+
+// FUNCIÓN PRINCIPAL
+async function sendMessage() {
+
+  // Obtiene el texto que el usuario escribió en el textarea
+  const text = document.getElementById("message").value;
+
+// OBTENER LA LLAVE PÚBLICA DEL SERVIDOR
+  // Se hace una petición GET al servidor para obtener la llave pública RSA
+  const response = await fetch("http://localhost:3000/api/public-key");
+
+  // Convertimos la respuesta en formato JSON
+  const data = await response.json();
+
+  // Extraemos la llave pública en formato PEM
+  const publicKeyPem = data.publicKey;
+
+// CONVERTIR LA LLAVE PEM A FORMATO BINARIO
+  // Quitamos encabezados y saltos de línea del formato PEM
+  // BEGIN PUBLIC KEY
+  // END PUBLIC KEY
+  // Y la convertimos de Base64 a binario
+  const binaryDer = str2ab(atob(publicKeyPem
+    .replace(/-----.*?-----/g, '')
+    .replace(/\n/g, '')
+  ));
+
+// IMPORTAR LLAVE RSA A WEB CRYPTO API  
+  // Importamos la llave pública en formato que el navegador pueda usar
+  const publicKey = await crypto.subtle.importKey(
+    "spki",                 // Formato estándar de llave pública
+    binaryDer,              // Llave en binario
+    { name: "RSA-OAEP", hash: "SHA-256" }, // Algoritmo
+    true,                   // Exportable
+    ["encrypt"]             // Solo se puede usar para cifrar
+  );
+
+// GENERAR CLAVE SIMÉTRICA AES-256
+  const aesKey = await crypto.subtle.generateKey(
+    { name: "AES-CBC", length: 256 }, // Algoritmo AES de 256 bits
+    true,                             // Exportable
+    ["encrypt"]                       // Solo cifrar
+  );
+
+// GENERAR VECTOR DE INICIALIZACIÓN (IV)  
+  // Se generan 16 bytes aleatorios (AES usa bloques de 16 bytes)
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+
+// CODIFICAR EL TEXTO A FORMATO BINARIO  
+  // Web Crypto trabaja con datos binarios, no texto plano
+  const encodedText = new TextEncoder().encode(text);
+
+// CIFRAR EL MENSAJE CON AES
+  const encryptedMessage = await crypto.subtle.encrypt(
+    { name: "AES-CBC", iv: iv }, // Algoritmo + IV
+    aesKey,                     // Clave AES generada
+    encodedText                 // Texto convertido a binario
+  );
+
+// EXPORTAR LA CLAVE AES
+  // Exportamos la clave AES en formato RAW (binario)
+  const exportedKey = await crypto.subtle.exportKey("raw", aesKey);
+
+//CIFRAR LA CLAVE AES CON RSA
+  const encryptedKey = await crypto.subtle.encrypt(
+    { name: "RSA-OAEP" }, // Algoritmo RSA
+    publicKey,           // Llave pública del servidor
+    exportedKey          // Clave AES en binario
+  );
+
+  // FUNCIÓN PARA CONVERTIR A BASE64
+  function toBase64(buffer) {
+    return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+  }
+
+  // ENVIAR TODO AL SERVIDOR
+  await fetch("http://localhost:3000/api/secure-message", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+
+      // Mensaje cifrado con AES
+      encryptedMessage: toBase64(encryptedMessage),
+
+      // Clave AES cifrada con RSA
+      encryptedKey: toBase64(encryptedKey),
+
+      // Vector de inicialización
+      iv: toBase64(iv)
+    })
+  });
+
+  // Confirmación
+  alert("Mensaje enviado");
+}
+
+// FUNCIÓN AUXILIAR
+// Convierte una cadena en ArrayBuffer (necesario para Web Crypto)
+function str2ab(str) {
+  const buf = new ArrayBuffer(str.length);
+  const view = new Uint8Array(buf);
+  for (let i = 0; i < str.length; i++) {
+    view[i] = str.charCodeAt(i);
+  }
+  return buf;
+}
+
+</script>
+
+</body>
+</html>
